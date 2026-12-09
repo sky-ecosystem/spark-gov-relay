@@ -50,7 +50,7 @@ contract ExecutorTestBase is Test {
         address indexed initiatorExecution,
         bytes[] returnedData
     );
-    event ActionsSetCanceled(uint256 indexed id);
+    event ActionsSetsCanceled(uint256 indexed id);
     event DelayUpdate(uint256 oldDelay, uint256 newDelay);
     event GracePeriodUpdate(uint256 oldGracePeriod, uint256 newGracePeriod);
     event TestEvent();
@@ -120,7 +120,7 @@ contract ExecutorTestBase is Test {
         _queueAction(action);
     }
 
-    function _assertActionSet(uint256 id, bool executed, bool canceled, uint256 executionTime, Action memory action) internal view {
+    function _assertActionSet(uint256 id, bool executed, uint256 executionTime, Action memory action) internal view {
         IExecutor.ActionsSet memory actionsSet = executor.getActionsSetById(id);
         assertEq(actionsSet.targets,           action.targets);
         assertEq(actionsSet.values,            action.values);
@@ -129,7 +129,6 @@ contract ExecutorTestBase is Test {
         assertEq(actionsSet.withDelegatecalls, action.withDelegatecalls);
         assertEq(actionsSet.executionTime,     executionTime);
         assertEq(actionsSet.executed,          executed);
-        assertEq(actionsSet.canceled,          canceled);
     }
 
 }
@@ -224,10 +223,11 @@ contract ExecutorQueueTests is ExecutorTestBase {
         _assertActionSet({
             id:            0,
             executed:      false,
-            canceled:      false,
             executionTime: block.timestamp + DELAY,
             action:        action
         });
+        assertEq(uint8(executor.getCurrentState(0)), uint8(IExecutor.ActionsSetState.Queued));
+        assertEq(executor.canceledCount(),            0);
 
         // Can queue up the same action 1 second later
         skip(1);
@@ -247,10 +247,11 @@ contract ExecutorQueueTests is ExecutorTestBase {
         _assertActionSet({
             id:            1,
             executed:      false,
-            canceled:      false,
             executionTime: block.timestamp + DELAY,
             action:        action
         });
+        assertEq(uint8(executor.getCurrentState(1)), uint8(IExecutor.ActionsSetState.Queued));
+        assertEq(executor.canceledCount(),            0);
     }
 
 }
@@ -506,55 +507,148 @@ contract ExecutorCancelTests is ExecutorTestBase {
         executor.cancel(0);
     }
 
-    function test_cancel_notQueued_cancelled() public {
+    function test_cancel_alreadyCanceled_boundary() public {
         _queueAction();
+        _queueAction();
+        _queueAction();
+
+        vm.prank(guardian);
+        executor.cancel(1);
+
+        assertEq(executor.canceledCount(), 2);
+
+        vm.expectRevert(abi.encodeWithSignature("AlreadyCanceled()"));
         vm.prank(guardian);
         executor.cancel(0);
 
-        vm.expectRevert(abi.encodeWithSignature("OnlyQueuedActions()"));
+        vm.expectRevert(abi.encodeWithSignature("AlreadyCanceled()"));
         vm.prank(guardian);
-        executor.cancel(0);
+        executor.cancel(1);
+
+        assertEq(executor.canceledCount(),           2);
+        assertEq(uint8(executor.getCurrentState(2)), uint8(IExecutor.ActionsSetState.Queued));
+
+        vm.prank(guardian);
+        executor.cancel(2);
+
+        assertEq(executor.canceledCount(),           3);
+        assertEq(uint8(executor.getCurrentState(0)), uint8(IExecutor.ActionsSetState.Canceled));
+        assertEq(uint8(executor.getCurrentState(1)), uint8(IExecutor.ActionsSetState.Canceled));
+        assertEq(uint8(executor.getCurrentState(2)), uint8(IExecutor.ActionsSetState.Canceled));
     }
 
-    function test_cancel_notQueued_executed() public {
+    function test_cancel_executedTarget() public {
+        _queueAction();
+        skip(DELAY);
+        executor.execute(0);
+
+        vm.prank(guardian);
+        executor.cancel(0);
+
+        assertEq(executor.canceledCount(),               1);
+        assertEq(executor.getActionsSetById(0).executed, true);
+        assertEq(uint8(executor.getCurrentState(0)),     uint8(IExecutor.ActionsSetState.Executed));
+    }
+
+    function test_cancel_expiredTarget() public {
+        _queueAction();
+        skip(DELAY + GRACE_PERIOD + 1);
+        assertEq(uint8(executor.getCurrentState(0)), uint8(IExecutor.ActionsSetState.Expired));
+
+        vm.prank(guardian);
+        executor.cancel(0);
+
+        // Canceled takes precedence over Expired
+        assertEq(uint8(executor.getCurrentState(0)), uint8(IExecutor.ActionsSetState.Canceled));
+    }
+
+    function test_cancel_readyToExecute() public {
         _queueAction();
         skip(DELAY);
 
+        vm.prank(guardian);
+        executor.cancel(0);
+
+        assertEq(uint8(executor.getCurrentState(0)), uint8(IExecutor.ActionsSetState.Canceled));
+
+        vm.expectRevert(abi.encodeWithSignature("OnlyQueuedActions()"));
         executor.execute(0);
-
-        vm.expectRevert(abi.encodeWithSignature("OnlyQueuedActions()"));
-        vm.prank(guardian);
-        executor.cancel(0);
-    }
-
-    function test_cancel_notQueued_expired_boundary() public {
-        _queueAction();
-        skip(DELAY + GRACE_PERIOD + 1);
-
-        vm.expectRevert(abi.encodeWithSignature("OnlyQueuedActions()"));
-        vm.prank(guardian);
-        executor.cancel(0);
-
-        vm.warp(block.timestamp - 1);
-
-        vm.prank(guardian);
-        executor.cancel(0);
     }
 
     function test_cancel() public {
         Action memory action = _getDefaultAction();
         _queueAction(action);
 
-        assertEq(executor.getActionsSetById(0).canceled, false);
-        assertEq(uint8(executor.getCurrentState(0)),     uint8(IExecutor.ActionsSetState.Queued));
+        assertEq(executor.canceledCount(),           0);
+        assertEq(uint8(executor.getCurrentState(0)), uint8(IExecutor.ActionsSetState.Queued));
 
         vm.expectEmit(address(executor));
-        emit ActionsSetCanceled(0);
+        emit ActionsSetsCanceled(0);
         vm.prank(guardian);
         executor.cancel(0);
 
-        assertEq(executor.getActionsSetById(0).canceled, true);
-        assertEq(uint8(executor.getCurrentState(0)),     uint8(IExecutor.ActionsSetState.Canceled));
+        assertEq(executor.canceledCount(),           1);
+        assertEq(uint8(executor.getCurrentState(0)), uint8(IExecutor.ActionsSetState.Canceled));
+    }
+
+    function test_cancel_multiple() public {
+        for (uint256 i; i < 5; ++i) _queueAction();
+        skip(DELAY);
+
+        // Execute one set inside the range that will be canceled
+        executor.execute(1);
+
+        vm.expectEmit(address(executor));
+        emit ActionsSetsCanceled(3);
+        vm.prank(guardian);
+        executor.cancel(3);
+
+        assertEq(executor.canceledCount(), 4);
+
+        assertEq(uint8(executor.getCurrentState(0)), uint8(IExecutor.ActionsSetState.Canceled));
+        assertEq(uint8(executor.getCurrentState(1)), uint8(IExecutor.ActionsSetState.Executed));
+        assertEq(uint8(executor.getCurrentState(2)), uint8(IExecutor.ActionsSetState.Canceled));
+        assertEq(uint8(executor.getCurrentState(3)), uint8(IExecutor.ActionsSetState.Canceled));
+        assertEq(uint8(executor.getCurrentState(4)), uint8(IExecutor.ActionsSetState.Queued));
+
+        for (uint256 i; i < 4; ++i) {
+            if (i == 1) continue;
+            vm.expectRevert(abi.encodeWithSignature("OnlyQueuedActions()"));
+            executor.execute(i);
+        }
+
+        // Sets above the checkpoint and sets queued after the cancellation are unaffected
+        executor.execute(4);
+
+        _queueAction();
+        assertEq(uint8(executor.getCurrentState(5)), uint8(IExecutor.ActionsSetState.Queued));
+        skip(DELAY);
+        executor.execute(5);
+        assertEq(uint8(executor.getCurrentState(5)), uint8(IExecutor.ActionsSetState.Executed));
+    }
+
+    function test_cancel_preventsRevivalByGracePeriodIncrease() public {
+        _queueAction();
+        _queueAction();
+        skip(DELAY + GRACE_PERIOD + 1);
+
+        assertEq(uint8(executor.getCurrentState(0)), uint8(IExecutor.ActionsSetState.Expired));
+        assertEq(uint8(executor.getCurrentState(1)), uint8(IExecutor.ActionsSetState.Expired));
+
+        vm.prank(guardian);
+        executor.cancel(0);
+
+        vm.prank(address(executor));
+        executor.updateGracePeriod(GRACE_PERIOD * 2);
+
+        // The uncanceled expired actions set is revived, the canceled one is not
+        assertEq(uint8(executor.getCurrentState(0)), uint8(IExecutor.ActionsSetState.Canceled));
+        assertEq(uint8(executor.getCurrentState(1)), uint8(IExecutor.ActionsSetState.Queued));
+
+        vm.expectRevert(abi.encodeWithSignature("OnlyQueuedActions()"));
+        executor.execute(0);
+
+        executor.execute(1);
     }
 
 }
