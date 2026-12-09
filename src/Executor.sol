@@ -30,6 +30,7 @@ contract Executor is IExecutor, AccessControl {
     uint256 public override actionsSetCount;  // Number of actions sets
     uint256 public override delay;            // Time between queuing and execution
     uint256 public override gracePeriod;      // Time after delay during which an actions set can be executed
+    uint256 public override canceledCount;    // Every unexecuted actions set with id < canceledCount is canceled
 
     /**
     *  @dev   Constructor
@@ -122,12 +123,12 @@ contract Executor is IExecutor, AccessControl {
 
     /// @inheritdoc IExecutor
     function cancel(uint256 actionsSetId) external override onlyRole(GUARDIAN_ROLE) {
-        if (getCurrentState(actionsSetId) != ActionsSetState.Queued) revert OnlyQueuedActions();
+        if (actionsSetId >= actionsSetCount) revert InvalidActionsSetId();
+        if (actionsSetId <  canceledCount)   revert AlreadyCanceled();
 
-        ActionsSet storage actionsSet = _actionsSets[actionsSetId];
-        actionsSet.canceled = true;
+        canceledCount = actionsSetId + 1;
 
-        emit ActionsSetCanceled(actionsSetId);
+        emit ActionsSetsCanceled(actionsSetId);
     }
 
     /******************************************************************************************************************/
@@ -184,8 +185,9 @@ contract Executor is IExecutor, AccessControl {
 
         ActionsSet storage actionsSet = _actionsSets[actionsSetId];
 
-        if      (actionsSet.canceled) return ActionsSetState.Canceled;
-        else if (actionsSet.executed) return ActionsSetState.Executed;
+        // Executed must be checked first: executed actions sets below canceledCount remain Executed.
+        if      (actionsSet.executed)          return ActionsSetState.Executed;
+        else if (actionsSetId < canceledCount) return ActionsSetState.Canceled;
         else if (block.timestamp > actionsSet.executionTime + gracePeriod) return ActionsSetState.Expired;
         else return ActionsSetState.Queued;
     }

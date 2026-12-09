@@ -158,8 +158,8 @@ abstract contract CrosschainTestBase is Test {
         preparePayloadExecution();
 
         assertEq(
-            bridgeExecutor.getActionsSetById(0).canceled,
-            false
+            uint8(bridgeExecutor.getCurrentState(0)),
+            uint8(IExecutor.ActionsSetState.Queued)
         );
 
         vm.expectRevert();
@@ -167,16 +167,16 @@ abstract contract CrosschainTestBase is Test {
         bridgeExecutor.cancel(0);
 
         assertEq(
-            bridgeExecutor.getActionsSetById(0).canceled,
-            false
+            uint8(bridgeExecutor.getCurrentState(0)),
+            uint8(IExecutor.ActionsSetState.Queued)
         );
 
         vm.prank(defaultL2BridgeExecutorArgs.guardian);
         bridgeExecutor.cancel(0);
 
         assertEq(
-            bridgeExecutor.getActionsSetById(0).canceled,
-            true
+            uint8(bridgeExecutor.getCurrentState(0)),
+            uint8(IExecutor.ActionsSetState.Canceled)
         );
     }
 
@@ -186,31 +186,53 @@ abstract contract CrosschainTestBase is Test {
         vm.prank(defaultL2BridgeExecutorArgs.guardian);
         bridgeExecutor.cancel(0);
 
-        vm.expectRevert(IExecutor.OnlyQueuedActions.selector);
+        vm.expectRevert(IExecutor.AlreadyCanceled.selector);
         vm.prank(defaultL2BridgeExecutorArgs.guardian);
         bridgeExecutor.cancel(0);
     }
 
-    function test_executedActionCannotBeCanceled() public {
+    function test_executedActionRemainsExecutedAfterCancel() public {
         preparePayloadExecution();
 
         skip(defaultL2BridgeExecutorArgs.delay);
 
         bridgeExecutor.execute(0);
 
-        vm.expectRevert(IExecutor.OnlyQueuedActions.selector);
         vm.prank(defaultL2BridgeExecutorArgs.guardian);
         bridgeExecutor.cancel(0);
+
+        assertEq(uint8(bridgeExecutor.getCurrentState(0)), uint8(IExecutor.ActionsSetState.Executed));
     }
 
-    function test_expiredActionCannotBeCanceled() public {
+    function test_expiredActionCanBeCanceled() public {
         preparePayloadExecution();
 
         skip(defaultL2BridgeExecutorArgs.delay + defaultL2BridgeExecutorArgs.gracePeriod + 1);
 
-        vm.expectRevert(IExecutor.OnlyQueuedActions.selector);
         vm.prank(defaultL2BridgeExecutorArgs.guardian);
         bridgeExecutor.cancel(0);
+
+        assertEq(uint8(bridgeExecutor.getCurrentState(0)), uint8(IExecutor.ActionsSetState.Canceled));
+    }
+
+    function test_cancelMultipleActions() public {
+        preparePayloadExecution();
+        preparePayloadExecution();
+        preparePayloadExecution();
+
+        vm.prank(defaultL2BridgeExecutorArgs.guardian);
+        bridgeExecutor.cancel(1);
+
+        skip(defaultL2BridgeExecutorArgs.delay);
+
+        vm.expectRevert(IExecutor.OnlyQueuedActions.selector);
+        bridgeExecutor.execute(0);
+        vm.expectRevert(IExecutor.OnlyQueuedActions.selector);
+        bridgeExecutor.execute(1);
+
+        vm.expectEmit(address(bridgeExecutor));
+        emit TestEvent();
+        bridgeExecutor.execute(2);
     }
 
     function test_canceledActionCannotBeExecuted() public {

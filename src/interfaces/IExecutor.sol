@@ -21,6 +21,7 @@ interface IExecutor is IAccessControl {
     error EmptyTargets();
     error InconsistentParamsLength();
     error InsufficientBalance();
+    error AlreadyCanceled();
 
     /******************************************************************************************************************/
     /*** Enums                                                                                                      ***/
@@ -49,7 +50,6 @@ interface IExecutor is IAccessControl {
      * @param  withDelegateCalls Array of whether to delegatecall for each call.
      * @param  executionTime     Timestamp starting from which the actions set can be executed.
      * @param  executed          True if the actions set has been executed, false otherwise.
-     * @param  canceled          True if the actions set has been canceled, false otherwise.
      */
     struct ActionsSet {
         address[] targets;
@@ -59,7 +59,6 @@ interface IExecutor is IAccessControl {
         bool[] withDelegatecalls;
         uint256 executionTime;
         bool executed;
-        bool canceled;
     }
 
     /**
@@ -95,10 +94,11 @@ interface IExecutor is IAccessControl {
     );
 
     /**
-     * @dev   Emitted when an ActionsSet is cancelled by the guardian.
-     * @param id Id of the ActionsSet.
+     * @dev   Emitted when the guardian cancels every unexecuted ActionsSet up to and including `id`.
+     *        After this event, `canceledCount` is `id + 1`.
+     * @param id Id of the highest ActionsSet included in the cancellation.
      **/
-    event ActionsSetCanceled(uint256 indexed id);
+    event ActionsSetsCanceled(uint256 indexed id);
 
     /**
      * @dev   Emitted when the delay (between queueing and execution) is updated.
@@ -124,7 +124,7 @@ interface IExecutor is IAccessControl {
     function SUBMISSION_ROLE() external view returns (bytes32);
 
     /**
-     * @notice The role that allows a guardian to cancel a pending action.
+     * @notice The role that allows a guardian to cancel every unexecuted ActionsSet up to a given id (see `cancel`).
      **/
     function GUARDIAN_ROLE() external view returns (bytes32);
 
@@ -150,6 +150,12 @@ interface IExecutor is IAccessControl {
      * @return The value of the grace period (in seconds)
      **/
     function gracePeriod() external view returns (uint256);
+
+    /**
+     * @notice Cancellation checkpoint: every ActionsSet with id < canceledCount that was not executed is canceled.
+     * @return The cancellation checkpoint: one more than the highest ActionsSet id passed to `cancel`, or 0 if none.
+     **/
+    function canceledCount() external view returns (uint256);
 
     /******************************************************************************************************************/
     /*** ActionSet functions                                                                                        ***/
@@ -179,8 +185,10 @@ interface IExecutor is IAccessControl {
     function execute(uint256 actionsSetId) external payable;
 
     /**
-     * @notice Cancel the ActionsSet.
-     * @param  actionsSetId The id of the ActionsSet to cancel.
+     * @notice Cancel every unexecuted ActionsSet with id lower than or equal to `actionsSetId`.
+     * @dev    Executed ActionsSets are unaffected. ActionsSets queued afterwards are unaffected.
+     *         Reverts if `actionsSetId` does not exist yet or is already covered by a previous cancellation.
+     * @param  actionsSetId The id of the highest ActionsSet to cancel.
      **/
     function cancel(uint256 actionsSetId) external;
 
